@@ -104,8 +104,8 @@ export async function listModels({
       currentVersion: models.currentVersion,
       createdAt: models.createdAt,
       updatedAt: models.updatedAt,
-      ownerId: user.id,
-      ownerName: user.name,
+      ownerId: models.ownerId,
+      ownerName: sql<string>`COALESCE(${user.name}, 'Unknown user')`,
       ownerImage: user.image,
       fileCount: sql<number>`(
         SELECT COUNT(DISTINCT mf.id)::int
@@ -161,7 +161,7 @@ export async function listModels({
       )`,
     })
     .from(models)
-    .innerJoin(user, eq(models.ownerId, user.id))
+    .leftJoin(user, eq(models.ownerId, user.id))
     .where(and(...conditions))
     .orderBy(desc(models.updatedAt), desc(models.id))
     .limit(safeLimit + 1);
