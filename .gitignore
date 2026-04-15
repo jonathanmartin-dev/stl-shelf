@@ -24,3 +24,6 @@ output/chrome-tests/
 
 # Yaak API collection
 yaak-collection/
+
+# Makefile
+Makefile
