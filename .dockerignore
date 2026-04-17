@@ -1,0 +1,17 @@
+node_modules
+.git
+.github
+.turbo
+.alchemy
+.env
+.env.*
+dist
+data
+.output
+.wrangler
+.ngrok-url
+.playwright-mcp
+**/.playwright-cli
+output/playwright
+output/chrome-tests
+*.log
