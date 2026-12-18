@@ -1,18 +1,20 @@
 import { AlertCircle, Check, Trash2 } from "lucide-react";
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useCheckout } from "@/hooks/use-checkout";
+import { usePublicPricing } from "@/hooks/use-public-pricing";
 import type { UploadLimitsResult } from "@/hooks/use-upload-limits";
 import {
   SUBSCRIPTION_TIERS,
   getProductSlugForTier,
-  getTierPrice,
   type BillingInterval,
   type SubscriptionTier,
 } from "@/lib/billing/config";
 import { formatStorage } from "@/lib/billing/utils";
+import { PricingIntervalToggle } from "@/components/pricing/pricing-interval-toggle";
 
 type UploadBlockedStateProps = {
   limits: UploadLimitsResult;
@@ -30,10 +32,31 @@ const getRecommendedTier = (currentTier: SubscriptionTier): SubscriptionTier => 
   return currentTier;
 };
 
+const formatTierPrice = (amountInCents: number, currency: string) =>
+  new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency,
+    maximumFractionDigits: amountInCents % 100 === 0 ? 0 : 2,
+  }).format(amountInCents / 100);
+
+/**
+ * What a plan card in this modal offers for the selected interval.
+ * Extracted so the interval can never silently go back to being fixed:
+ * the product slug sent to checkout must follow the toggle.
+ */
+export const getBlockedPlanOffer = (tier: SubscriptionTier, interval: BillingInterval) => ({
+  productSlug: getProductSlugForTier(tier, interval),
+  periodSuffix: interval === "year" ? "/yr" : "/mo",
+});
+
 export function UploadBlockedState({ limits, onClose }: UploadBlockedStateProps) {
   const { startCheckout, loadingProductSlug, isLoading } = useCheckout();
+  const { pricing } = usePublicPricing();
   const recommendedTier = getRecommendedTier(limits.tier);
-  const billingInterval: BillingInterval = "month";
+  // Annual has to be reachable from here too: this modal is where users hit the
+  // wall, and offering monthly only both hid the cheaper plan and made
+  // annual-scoped discount codes unusable.
+  const [billingInterval, setBillingInterval] = useState<BillingInterval>("month");
 
   const handleDismiss = () => {
     console.log("limit_block_dismissed", {
@@ -82,8 +105,7 @@ export function UploadBlockedState({ limits, onClose }: UploadBlockedStateProps)
 
   const handleUpgradeClick = (tier: SubscriptionTier) => {
     console.log("limit_upgrade_clicked", { from: limits.tier, to: tier });
-    const productSlug = getProductSlugForTier(tier, billingInterval);
-    startCheckout(productSlug);
+    startCheckout(getBlockedPlanOffer(tier, billingInterval).productSlug);
   };
 
   return (
@@ -99,19 +121,28 @@ export function UploadBlockedState({ limits, onClose }: UploadBlockedStateProps)
         </div>
       </div>
 
+      <PricingIntervalToggle onChange={setBillingInterval} value={billingInterval} />
+
       {/* Plan comparison grid */}
       <div className="grid gap-4 md:grid-cols-3">
         {TIER_ORDER.map((tierKey) => {
           const config = SUBSCRIPTION_TIERS[tierKey];
           const isCurrent = limits.tier === tierKey;
           const isRecommended = tierKey === recommendedTier && !isCurrent;
-          const productSlug = getProductSlugForTier(tierKey, billingInterval);
+          const { productSlug, periodSuffix } = getBlockedPlanOffer(tierKey, billingInterval);
           let actionLabel = `Upgrade to ${config.name}`;
           if (loadingProductSlug === productSlug) {
             actionLabel = "Loading...";
           } else if (isCurrent) {
             actionLabel = "Current Plan";
           }
+
+          // Price must come from Polar (fresh or last-known-good). When it is
+          // unavailable the block itself stays - it explains the limit - and
+          // only the price figure is omitted.
+          const priceData = pricing?.tiers.find((tier) => tier.slug === tierKey)?.prices[
+            billingInterval
+          ];
 
           return (
             <Card
@@ -131,10 +162,14 @@ export function UploadBlockedState({ limits, onClose }: UploadBlockedStateProps)
 
               <CardHeader className="pb-2">
                 <CardTitle className="text-lg">{config.name}</CardTitle>
-                <p className="font-bold text-2xl">
-                  ${getTierPrice(tierKey, billingInterval)}
-                  <span className="font-normal text-muted-foreground text-sm">/mo</span>
-                </p>
+                {priceData && (
+                  <p className="font-bold text-2xl">
+                    {formatTierPrice(priceData.amount, priceData.currency || "USD")}
+                    <span className="font-normal text-muted-foreground text-sm">
+                      {periodSuffix}
+                    </span>
+                  </p>
+                )}
               </CardHeader>
 
               <CardContent className="space-y-3">

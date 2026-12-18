@@ -39,6 +39,9 @@ COPY --from=build /app/server.ts ./server.ts
 COPY --from=build /app/drizzle ./drizzle
 COPY --from=build /app/drizzle.config.ts ./drizzle.config.ts
 COPY --from=build /app/src/lib/db ./src/lib/db
+# `bun run start` / `db:migrate` run scripts/migrate.ts, which imports @/lib/db/migrations via tsconfig paths.
+COPY --from=build /app/scripts/migrate.ts ./scripts/migrate.ts
+COPY --from=build /app/tsconfig.json ./tsconfig.json
 
 EXPOSE 3000
 USER bun

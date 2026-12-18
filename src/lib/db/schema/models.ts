@@ -125,6 +125,9 @@ export const modelFiles = pgTable(
       processed: boolean;
       processedAt?: string;
       processingErrors?: string[];
+      uploadedAt?: string;
+      uploadedBy?: string;
+      uploadedIp?: string;
     }>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -137,14 +140,50 @@ export const modelFiles = pgTable(
   ],
 );
 
-export const tagTypes = pgTable(
-  "tag_types",
+// Append-only audit trail for hard-deleted model files. Intentionally has no
+// foreign keys: tombstones must survive cascade deletes of files, versions,
+// models, and organizations.
+//
+// SCOPE GUARDRAIL: only DESTRUCTIVE, low-frequency events belong here (file
+// removals; deletions of versions/models if ever needed). Never record
+// high-frequency activity (views, downloads, uploads, edits) — that telemetry
+// goes to the log pipeline (logAuditEvent → BetterStack). Self-hosted deploys
+// share one Postgres server across multiple apps, so this table must stay
+// small by construction; if a future event type could grow it, add a
+// retention sweep (see scripts/retention-sweep.ts) in the same PR.
+export const modelFileEvents = pgTable(
+  "model_file_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    name: text("name").notNull().unique(),
-    description: text("description"),
+    event: text("event").notNull(),
+    fileId: uuid("file_id").notNull(),
+    versionId: uuid("version_id").notNull(),
+    modelId: uuid("model_id").notNull(),
+    organizationId: text("organization_id").notNull(),
+    filename: text("filename").notNull(),
+    originalName: text("original_name").notNull(),
+    extension: text("extension").notNull(),
+    size: integer("size").notNull(),
+    storageKey: text("storage_key").notNull(),
+    // Denormalized labels for rendering deleted-entity events without a live
+    // join. Nullable for backcompat: pre-existing "removed" rows have them null.
+    modelName: text("model_name"),
+    versionLabel: text("version_label"),
+    actorId: text("actor_id").notNull(),
+    ipAddress: text("ip_address"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex("tag_types_name_idx").on(table.name)],
+  (table) => [
+    index("model_file_events_org_idx").on(table.organizationId),
+    index("model_file_events_file_idx").on(table.fileId),
+    index("model_file_events_storage_key_idx").on(table.storageKey),
+    // Keyset feed: reverse-chron scan scoped to an org (activity view).
+    index("model_file_events_org_created_idx").on(
+      table.organizationId,
+      table.createdAt.desc(),
+      table.id.desc(),
+    ),
+  ],
 );
 
 export const tags = pgTable(
@@ -155,7 +194,6 @@ export const tags = pgTable(
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
-    typeId: uuid("type_id").references(() => tagTypes.id),
     color: text("color"),
     description: text("description"),
     usageCount: integer("usage_count").notNull().default(0),
@@ -165,9 +203,7 @@ export const tags = pgTable(
   (table) => [
     uniqueIndex("tags_org_name_idx").on(table.organizationId, table.name),
     index("tags_org_idx").on(table.organizationId),
-    index("tags_type_idx").on(table.typeId),
     index("tags_usage_count_idx").on(table.usageCount),
-    index("tags_org_type_name_idx").on(table.organizationId, table.typeId, table.name),
   ],
 );
 
@@ -187,25 +223,6 @@ export const modelTags = pgTable(
     uniqueIndex("model_tags_model_tag_idx").on(table.modelId, table.tagId),
     index("model_tags_model_id_idx").on(table.modelId),
     index("model_tags_tag_id_idx").on(table.tagId),
-  ],
-);
-
-export const versionTags = pgTable(
-  "version_tags",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    versionId: uuid("version_id")
-      .notNull()
-      .references(() => modelVersions.id, { onDelete: "cascade" }),
-    tagId: uuid("tag_id")
-      .notNull()
-      .references(() => tags.id, { onDelete: "cascade" }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [
-    uniqueIndex("version_tags_version_tag_idx").on(table.versionId, table.tagId),
-    index("version_tags_version_id_idx").on(table.versionId),
-    index("version_tags_tag_id_idx").on(table.tagId),
   ],
 );
 
@@ -265,7 +282,6 @@ export const modelVersionsRelations = relations(modelVersions, ({ many, one }) =
     references: [models.id],
   }),
   files: many(modelFiles),
-  tags: many(versionTags),
   printProfiles: many(printProfiles),
 }));
 
@@ -291,17 +307,8 @@ export const printProfilesRelations = relations(printProfiles, ({ one }) => ({
   }),
 }));
 
-export const tagTypesRelations = relations(tagTypes, ({ many }) => ({
-  tags: many(tags),
-}));
-
-export const tagsRelations = relations(tags, ({ many, one }) => ({
-  type: one(tagTypes, {
-    fields: [tags.typeId],
-    references: [tagTypes.id],
-  }),
+export const tagsRelations = relations(tags, ({ many }) => ({
   models: many(modelTags),
-  versions: many(versionTags),
 }));
 
 export const modelTagsRelations = relations(modelTags, ({ one }) => ({
@@ -311,17 +318,6 @@ export const modelTagsRelations = relations(modelTags, ({ one }) => ({
   }),
   tag: one(tags, {
     fields: [modelTags.tagId],
-    references: [tags.id],
-  }),
-}));
-
-export const versionTagsRelations = relations(versionTags, ({ one }) => ({
-  version: one(modelVersions, {
-    fields: [versionTags.versionId],
-    references: [modelVersions.id],
-  }),
-  tag: one(tags, {
-    fields: [versionTags.tagId],
     references: [tags.id],
   }),
 }));

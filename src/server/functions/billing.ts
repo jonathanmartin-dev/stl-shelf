@@ -1,13 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
 import { zodValidator } from "@tanstack/zod-adapter";
-import { and, count, eq, isNull, sum } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, sum } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { member, organization } from "@/lib/db/schema/auth";
+import { organizationAddons } from "@/lib/db/schema/billing";
 import { modelFiles, models, modelVersions } from "@/lib/db/schema/models";
 import { env } from "@/lib/env";
-import type { SubscriptionTier } from "@/lib/billing/config";
+import type { AddonKind, AddonSlug, SubscriptionTier } from "@/lib/billing/config";
 import {
+  BILLING_ADDONS,
   SUBSCRIPTION_PRODUCT_SLUG_OPTIONS,
   getTierConfig,
   getTierFromProductSlug,
@@ -20,6 +22,7 @@ import { authMiddleware } from "@/server/middleware/auth";
 import { polarService } from "@/server/services/billing/polar.service";
 import { getEgressUsageSnapshot, getEgressLimits } from "@/server/services/billing/egress.service";
 import { enforceRetentionForOrganization } from "@/server/services/billing/retention.service";
+import { getOrgStorageBytes } from "@/server/services/billing/storage-usage";
 import { getErrorDetails, logErrorEvent } from "@/lib/logging";
 import { handleCustomerStateChanged } from "@/lib/billing/webhook-handlers";
 import type { WebhookCustomerStateChangedPayload } from "@polar-sh/sdk/models/components/webhookcustomerstatechangedpayload.js";
@@ -81,20 +84,46 @@ export const getSubscription = createServerFn({ method: "GET" })
     const tier = (org.subscriptionTier as SubscriptionTier) ?? "free";
     const tierConfig = getTierConfig(tier);
 
+    // Still-granting add-ons ("canceled" keeps granting until revoked).
+    const addonRows = await db
+      .select({
+        id: organizationAddons.id,
+        addonSlug: organizationAddons.addonSlug,
+        kind: organizationAddons.kind,
+        status: organizationAddons.status,
+      })
+      .from(organizationAddons)
+      .where(
+        and(
+          eq(organizationAddons.organizationId, org.id),
+          inArray(organizationAddons.status, ["active", "canceled"]),
+        ),
+      );
+
+    const addons = addonRows.map((row) => ({
+      id: row.id,
+      slug: row.addonSlug,
+      label: BILLING_ADDONS[row.addonSlug as AddonSlug]?.label ?? row.addonSlug,
+      kind: row.kind as AddonKind,
+      status: row.status as "active" | "canceled",
+    }));
+
     return {
       tier,
       status: org.subscriptionStatus,
       isOwner: org.ownerId === context.session.user.id,
       periodEnd: org.subscriptionPeriodEnd?.toISOString() ?? null,
       cancelAtPeriodEnd: org.subscriptionCancelAtPeriodEnd ?? false,
+      addons,
 
       // Limits
       storageLimit: org.storageLimit,
       modelCountLimit: org.modelCountLimit,
       memberLimit: org.memberLimit,
 
-      // Current usage
-      currentStorage: org.currentStorage,
+      // Current usage — read from the object ledger (one source of truth), not
+      // the stale organization.currentStorage cache.
+      currentStorage: await getOrgStorageBytes(org.id),
       currentModelCount: org.currentModelCount,
       currentMemberCount: org.currentMemberCount,
 
@@ -311,7 +340,7 @@ export const createCheckout = createServerFn({ method: "POST" })
           name: org.name,
           subscriptionTier: org.subscriptionTier,
           subscriptionStatus: org.subscriptionStatus,
-          currentStorage: org.currentStorage,
+          storageUsedBytes: await getOrgStorageBytes(org.id),
           currentModelCount: org.currentModelCount,
           currentMemberCount: org.currentMemberCount,
         });

@@ -16,6 +16,7 @@ import {
   verification as authVerification,
 } from "./schema/auth";
 import {
+  modelFileEvents,
   modelFiles,
   modelFilesRelations,
   models,
@@ -28,10 +29,6 @@ import {
   printProfilesRelations,
   tags,
   tagsRelations,
-  tagTypes,
-  tagTypesRelations,
-  versionTags,
-  versionTagsRelations,
 } from "./schema/models";
 import { apiKeys, apiKeysRelations } from "./schema/api-keys";
 import {
@@ -41,11 +38,13 @@ import {
   userAnnouncementReadsRelations,
 } from "./schema/announcements";
 import {
+  billingOrder,
   billingRetentionRunItems,
   billingRetentionRuns,
   billingWebhookEvents,
   accountDeletionRunItems,
   accountDeletionRuns,
+  organizationAddons,
 } from "./schema/billing";
 import {
   legalDocuments,
@@ -55,17 +54,22 @@ import {
   userConsents,
   userConsentsRelations,
 } from "./schema/consent";
+import {
+  egressDailyRollups,
+  meteringRuns,
+  storageHourlySnapshots,
+  storageObjects,
+} from "./schema/metering";
 
 export const schema = {
   // Models
   models,
   modelVersions,
   modelFiles,
+  modelFileEvents,
   printProfiles,
   tags,
-  tagTypes,
   modelTags,
-  versionTags,
   // API Keys
   apiKeys,
   // Announcements
@@ -77,19 +81,24 @@ export const schema = {
   billingRetentionRunItems,
   accountDeletionRuns,
   accountDeletionRunItems,
+  billingOrder,
+  organizationAddons,
   // Consent
   legalDocuments,
   consentAudit,
   userConsents,
+  // Metering
+  egressDailyRollups,
+  meteringRuns,
+  storageHourlySnapshots,
+  storageObjects,
   // Relations
   modelsRelations,
   modelVersionsRelations,
   modelFilesRelations,
   printProfilesRelations,
   tagsRelations,
-  tagTypesRelations,
   modelTagsRelations,
-  versionTagsRelations,
   apiKeysRelations,
   announcementsRelations,
   userAnnouncementReadsRelations,
@@ -164,3 +173,4 @@ export * from "./schema/api-keys";
 export * from "./schema/announcements";
 export * from "./schema/billing";
 export * from "./schema/consent";
+export * from "./schema/metering";

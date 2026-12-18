@@ -48,4 +48,4 @@ jobs:
           RESEND_API_KEY: re_ci_placeholder
           OPENPANEL_CLIENT_ID: ci
           OPENPANEL_CLIENT_SECRET: ci
-        run: bun test
+        run: bun run test

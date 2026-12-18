@@ -19,9 +19,18 @@ import type { AuthenticatedContext } from "@/server/middleware/auth";
 import { authMiddleware } from "@/server/middleware/auth";
 import { assertWriteAllowed } from "@/server/services/billing/retention.service";
 import { modelFileService } from "@/server/services/models/model-file.service";
+import {
+  assertCanEditModelOfFile,
+  assertCanEditModelOfVersion,
+} from "@/server/services/models/model-permission.service";
+import { validatePreviewImage, validateSnapshot } from "@/server/services/models/thumbnail.service";
 
 const removeFileFromVersionSchema = z.object({
   fileId: z.string().uuid(),
+});
+
+const removeVersionThumbnailSchema = z.object({
+  versionId: z.string().uuid(),
 });
 
 const getVersionCompletenessSchema = z.object({
@@ -68,6 +77,9 @@ export const addFileToVersion = createServerFn({ method: "POST" })
           graceDeadline: org.graceDeadline,
           accountDeletionDeadline: org.accountDeletionDeadline ?? context.accountDeletionDeadline,
         });
+
+        // RBAC: Check edit permission (admins can edit any, members can edit own only)
+        await assertCanEditModelOfVersion(data.versionId, context);
 
         const extension = data.file.name.split(".").pop()?.toLowerCase() || "";
         const maxSize = getFileSizeLimit(extension);
@@ -148,6 +160,231 @@ export const addFileToVersion = createServerFn({ method: "POST" })
     },
   );
 
+export const setGeneratedThumbnail = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => {
+    if (!(input instanceof FormData)) {
+      throw new Error("Expected FormData");
+    }
+    const versionId = input.get("versionId") as string;
+    const image = input.get("image") as File | null;
+
+    if (!versionId) {
+      throw new Error("Version ID is required");
+    }
+
+    if (!image) {
+      throw new Error("Image is required");
+    }
+
+    return { versionId, image };
+  })
+  .middleware([authMiddleware])
+  .handler(
+    async ({
+      data,
+      context,
+    }: {
+      data: { versionId: string; image: File };
+      context: AuthenticatedContext;
+    }) => {
+      try {
+        const org = await db.query.organization.findFirst({
+          where: eq(organization.id, context.organizationId),
+        });
+
+        if (!org) {
+          throw new Error("Organization not found");
+        }
+
+        assertWriteAllowed({
+          graceDeadline: org.graceDeadline,
+          accountDeletionDeadline: org.accountDeletionDeadline ?? context.accountDeletionDeadline,
+        });
+
+        const validation = validateSnapshot(data.image);
+        if (!validation.ok) {
+          throw new Error(validation.reason);
+        }
+
+        // Intentionally org-level (no canEditModel gate): this is a passive
+        // viewer snapshot that only fills a missing thumbnail (non-destructive,
+        // only-if-null), so any org member may trigger it.
+        const result = await modelFileService.setGeneratedThumbnail({
+          versionId: data.versionId,
+          organizationId: context.organizationId,
+          image: data.image,
+        });
+
+        if (!result.skipped) {
+          logAuditEvent("model.thumbnail_generated", {
+            organizationId: context.organizationId,
+            userId: context.userId,
+            versionId: data.versionId,
+            ipAddress: context.ipAddress,
+          });
+        }
+
+        return result;
+      } catch (error) {
+        if (shouldLogServerError(error)) {
+          const errorContext = {
+            organizationId: context.organizationId,
+            userId: context.userId,
+            versionId: data.versionId,
+            ipAddress: context.ipAddress,
+          };
+          captureServerException(error, errorContext);
+          logErrorEvent("error.file.thumbnail_generation_failed", {
+            ...errorContext,
+            ...getErrorDetails(error),
+          });
+        }
+        throw error;
+      }
+    },
+  );
+
+export const replaceVersionThumbnail = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => {
+    if (!(input instanceof FormData)) {
+      throw new Error("Expected FormData");
+    }
+    const versionId = input.get("versionId") as string;
+    const image = input.get("image") as File | null;
+
+    if (!versionId) {
+      throw new Error("Version ID is required");
+    }
+
+    if (!image) {
+      throw new Error("Image is required");
+    }
+
+    return { versionId, image };
+  })
+  .middleware([authMiddleware])
+  .handler(
+    async ({
+      data,
+      context,
+    }: {
+      data: { versionId: string; image: File };
+      context: AuthenticatedContext;
+    }) => {
+      try {
+        const org = await db.query.organization.findFirst({
+          where: eq(organization.id, context.organizationId),
+        });
+
+        if (!org) {
+          throw new Error("Organization not found");
+        }
+
+        assertWriteAllowed({
+          graceDeadline: org.graceDeadline,
+          accountDeletionDeadline: org.accountDeletionDeadline ?? context.accountDeletionDeadline,
+        });
+
+        await assertCanEditModelOfVersion(data.versionId, context);
+
+        const validation = validatePreviewImage(data.image);
+        if (!validation.ok) {
+          throw new Error(validation.reason);
+        }
+
+        const result = await modelFileService.replaceVersionThumbnail({
+          versionId: data.versionId,
+          organizationId: context.organizationId,
+          image: data.image,
+          extension: validation.extension,
+        });
+
+        logAuditEvent("model.thumbnail_replaced", {
+          organizationId: context.organizationId,
+          userId: context.userId,
+          versionId: data.versionId,
+          ipAddress: context.ipAddress,
+        });
+
+        return result;
+      } catch (error) {
+        if (shouldLogServerError(error)) {
+          const errorContext = {
+            organizationId: context.organizationId,
+            userId: context.userId,
+            versionId: data.versionId,
+            ipAddress: context.ipAddress,
+          };
+          captureServerException(error, errorContext);
+          logErrorEvent("error.file.thumbnail_replace_failed", {
+            ...errorContext,
+            ...getErrorDetails(error),
+          });
+        }
+        throw error;
+      }
+    },
+  );
+
+export const removeVersionThumbnail = createServerFn({ method: "POST" })
+  .inputValidator(zodValidator(removeVersionThumbnailSchema))
+  .middleware([authMiddleware])
+  .handler(
+    async ({
+      data,
+      context,
+    }: {
+      data: z.infer<typeof removeVersionThumbnailSchema>;
+      context: AuthenticatedContext;
+    }) => {
+      try {
+        const org = await db.query.organization.findFirst({
+          where: eq(organization.id, context.organizationId),
+        });
+
+        if (!org) {
+          throw new Error("Organization not found");
+        }
+
+        assertWriteAllowed({
+          graceDeadline: org.graceDeadline,
+          accountDeletionDeadline: org.accountDeletionDeadline ?? context.accountDeletionDeadline,
+        });
+
+        await assertCanEditModelOfVersion(data.versionId, context);
+
+        const result = await modelFileService.removeVersionThumbnail({
+          versionId: data.versionId,
+          organizationId: context.organizationId,
+        });
+
+        logAuditEvent("model.thumbnail_removed", {
+          organizationId: context.organizationId,
+          userId: context.userId,
+          versionId: data.versionId,
+          ipAddress: context.ipAddress,
+        });
+
+        return result;
+      } catch (error) {
+        if (shouldLogServerError(error)) {
+          const errorContext = {
+            organizationId: context.organizationId,
+            userId: context.userId,
+            versionId: data.versionId,
+            ipAddress: context.ipAddress,
+          };
+          captureServerException(error, errorContext);
+          logErrorEvent("error.file.thumbnail_remove_failed", {
+            ...errorContext,
+            ...getErrorDetails(error),
+          });
+        }
+        throw error;
+      }
+    },
+  );
+
 export const removeFileFromVersion = createServerFn({ method: "POST" })
   .inputValidator(zodValidator(removeFileFromVersionSchema))
   .middleware([authMiddleware])
@@ -173,9 +410,14 @@ export const removeFileFromVersion = createServerFn({ method: "POST" })
           accountDeletionDeadline: org.accountDeletionDeadline ?? context.accountDeletionDeadline,
         });
 
+        // RBAC: Check edit permission (admins can edit any, members can edit own only)
+        await assertCanEditModelOfFile(data.fileId, context);
+
         const result = await modelFileService.removeFileFromVersion({
           fileId: data.fileId,
           organizationId: context.organizationId,
+          userId: context.userId,
+          ipAddress: context.ipAddress,
         });
 
         logAuditEvent("model.file_removed", {
