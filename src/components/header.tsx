@@ -14,6 +14,7 @@ import {
 import { lazy, Suspense } from "react";
 import { toast } from "sonner";
 import { authClient } from "@/lib/auth-client";
+import { throwIfAuthError } from "@/lib/auth-result";
 import { useActiveOrganization, useOrganizations } from "@/hooks/use-organizations";
 import { usePermissions } from "@/hooks/use-permissions";
 import { uploadModalActions } from "@/stores/upload-modal.store";
@@ -53,7 +54,7 @@ export default function Header() {
 
   async function switchOrganization(orgId: string) {
     try {
-      await authClient.organization.setActive({ organizationId: orgId });
+      throwIfAuthError(await authClient.organization.setActive({ organizationId: orgId }));
       const org = organizations?.find((o) => o.id === orgId);
       if (org) {
         toast.success(`Switched to ${org.name}`);

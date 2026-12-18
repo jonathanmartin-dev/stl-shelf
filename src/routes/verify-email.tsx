@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Logo } from "@/components/ui/logo";
 import { authClient } from "@/lib/auth-client";
+import { throwIfAuthError } from "@/lib/auth-result";
 
 export const Route = createFileRoute("/verify-email")({
   head: () => ({
@@ -31,9 +32,11 @@ function VerifyEmailPage() {
   const verifyEmail = useCallback(
     async (verificationToken: string) => {
       try {
-        await authClient.verifyEmail({
-          query: { token: verificationToken },
-        });
+        throwIfAuthError(
+          await authClient.verifyEmail({
+            query: { token: verificationToken },
+          }),
+        );
         setState("success");
         toast.success("Email verified successfully!");
 
@@ -59,10 +62,12 @@ function VerifyEmailPage() {
     try {
       const { data: session } = await authClient.getSession();
       if (session?.user?.email) {
-        await authClient.sendVerificationEmail({
-          email: session.user.email,
-          callbackURL: "/login?view=credentials",
-        });
+        throwIfAuthError(
+          await authClient.sendVerificationEmail({
+            email: session.user.email,
+            callbackURL: "/login?view=credentials",
+          }),
+        );
         toast.success("Verification email sent!");
       } else {
         toast.error("Please sign in to resend verification email");

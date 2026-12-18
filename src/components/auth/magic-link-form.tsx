@@ -9,6 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { AuthClient } from "@/lib/auth-client";
+import { AuthClientError, throwIfAuthError } from "@/lib/auth-result";
 import { generateFingerprint } from "@/lib/fingerprint";
 import { trackFormSubmit } from "@/lib/openpanel/client-events";
 import { useOpenPanelClient } from "@/lib/openpanel/client-provider";
@@ -62,20 +63,26 @@ export function MagicLinkForm({
           ? `/accept-invitation?invitationId=${encodeURIComponent(invitationId)}`
           : "/library";
 
-        await auth.signIn.magicLink({
-          email: value.email,
-          callbackURL,
-        });
+        throwIfAuthError(
+          await auth.signIn.magicLink({
+            email: value.email,
+            callbackURL,
+          }),
+          "Failed to send magic link. Please try again.",
+        );
         trackFormSubmit(client, "login_magic_link_request", { success: true });
         onSuccess();
         toast.success("Check your email for a magic link");
       } catch (error) {
-        const err = error as { error?: { message?: string } };
         trackFormSubmit(client, "login_magic_link_request", {
           success: false,
           errorType: "request_failed",
         });
-        toast.error(err.error?.message || "Failed to send magic link. Please try again.");
+        toast.error(
+          error instanceof AuthClientError
+            ? error.message
+            : "Failed to send magic link. Please try again.",
+        );
       }
     },
     validators: {

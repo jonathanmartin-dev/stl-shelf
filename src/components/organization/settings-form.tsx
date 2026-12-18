@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { authClient } from "@/lib/auth-client";
+import { throwIfAuthError } from "@/lib/auth-result";
 import { useActiveOrganization } from "@/hooks/use-organizations";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -45,10 +46,12 @@ export function OrganizationSettingsForm() {
     onSubmit: async ({ value }) => {
       if (!activeOrg) return;
       try {
-        await authClient.organization.update({
-          organizationId: activeOrg.id,
-          data: { name: value.name },
-        });
+        throwIfAuthError(
+          await authClient.organization.update({
+            organizationId: activeOrg.id,
+            data: { name: value.name },
+          }),
+        );
         toast.success("Organization name updated");
       } catch (error) {
         toast.error("Failed to update organization name");
@@ -68,10 +71,12 @@ export function OrganizationSettingsForm() {
     onSubmit: async ({ value }) => {
       if (!activeOrg) return;
       try {
-        await authClient.organization.update({
-          organizationId: activeOrg.id,
-          data: { slug: value.slug },
-        });
+        throwIfAuthError(
+          await authClient.organization.update({
+            organizationId: activeOrg.id,
+            data: { slug: value.slug },
+          }),
+        );
         toast.success("Organization slug updated");
         setShowSlugWarning(false);
       } catch (error) {
@@ -115,10 +120,12 @@ export function OrganizationSettingsForm() {
         reader.readAsDataURL(file);
       });
 
-      await authClient.organization.update({
-        organizationId: activeOrg.id,
-        data: { logo: base64 },
-      });
+      throwIfAuthError(
+        await authClient.organization.update({
+          organizationId: activeOrg.id,
+          data: { logo: base64 },
+        }),
+      );
       toast.success("Organization logo updated");
     } catch {
       toast.error("Failed to update logo");
