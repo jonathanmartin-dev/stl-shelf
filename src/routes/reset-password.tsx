@@ -1,5 +1,6 @@
 import { useForm } from "@tanstack/react-form";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -7,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Logo } from "@/components/ui/logo";
 import { authClient } from "@/lib/auth-client";
+import { AuthClientError, throwIfAuthError } from "@/lib/auth-result";
 
 export const Route = createFileRoute("/reset-password")({
   head: () => ({
@@ -51,11 +53,25 @@ function ResetPasswordPage() {
   const hasInvalidToken = errorParam === "INVALID_TOKEN" || !tokenParam;
   const token = tokenParam || "";
 
+  const [resetError, setResetError] = useState<string | null>(null);
+
   const handleResetPassword = async (value: ResetPasswordForm) => {
-    await authClient.resetPassword({
-      newPassword: value.newPassword,
-      token: value.token,
-    });
+    setResetError(null);
+    try {
+      throwIfAuthError(
+        await authClient.resetPassword({
+          newPassword: value.newPassword,
+          token: value.token,
+        }),
+      );
+    } catch (error) {
+      setResetError(
+        error instanceof AuthClientError && error.code === "INVALID_TOKEN"
+          ? "This password reset link is invalid or has expired. Please request a new one."
+          : "Failed to reset password. Please try again or request a new reset link.",
+      );
+      throw error;
+    }
 
     navigate({ to: "/login" });
   };
@@ -120,6 +136,12 @@ function ResetPasswordPage() {
           {hasInvalidToken && (
             <div className="mb-4 rounded-md bg-destructive/10 p-3 text-destructive text-sm">
               This password reset link is invalid or has expired. Please request a new one.
+            </div>
+          )}
+
+          {resetError && (
+            <div className="mb-4 rounded-md bg-destructive/10 p-3 text-destructive text-sm">
+              {resetError}
             </div>
           )}
 

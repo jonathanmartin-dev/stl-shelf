@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Logo } from "@/components/ui/logo";
 import { authClient } from "@/lib/auth-client";
+import { throwIfAuthError } from "@/lib/auth-result";
 
 const searchSchema = z.object({
   email: z.string().optional(),
@@ -64,10 +65,12 @@ function VerifyEmailPendingPage() {
 
     setIsResending(true);
     try {
-      await authClient.sendVerificationEmail({
-        email,
-        callbackURL: "/login?view=credentials",
-      });
+      throwIfAuthError(
+        await authClient.sendVerificationEmail({
+          email,
+          callbackURL: "/login?view=credentials",
+        }),
+      );
       toast.success("Verification email sent!");
       startCooldown(60);
     } catch {

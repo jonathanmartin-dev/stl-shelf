@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { authClient } from "@/lib/auth-client";
+import { throwIfAuthError } from "@/lib/auth-result";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { GradientAvatar } from "@/components/ui/gradient-avatar";
@@ -35,7 +36,7 @@ export function ProfileTab() {
     },
     onSubmit: async ({ value }) => {
       try {
-        await authClient.updateUser({ name: value.name });
+        throwIfAuthError(await authClient.updateUser({ name: value.name }));
         toast.success("Name updated successfully");
       } catch (error) {
         toast.error("Failed to update name");
@@ -54,7 +55,7 @@ export function ProfileTab() {
     },
     onSubmit: async ({ value }) => {
       try {
-        await authClient.changeEmail({ newEmail: value.email });
+        throwIfAuthError(await authClient.changeEmail({ newEmail: value.email }));
         toast.success("Verification email sent. Please check your inbox to confirm the change.");
       } catch (error) {
         toast.error("Failed to change email");
@@ -93,7 +94,7 @@ export function ProfileTab() {
         reader.readAsDataURL(file);
       });
 
-      await authClient.updateUser({ image: base64 });
+      throwIfAuthError(await authClient.updateUser({ image: base64 }));
       toast.success("Avatar updated successfully");
     } catch {
       toast.error("Failed to update avatar");
