@@ -1,0 +1,96 @@
+name: Docker Publish
+
+# Builds the multi-arch image from ./Dockerfile and pushes it to a Harbor registry.
+#
+# Repository configuration (Settings -> Secrets and variables -> Actions):
+#   Variables
+#     HARBOR_REGISTRY          registry host, without scheme (e.g. harbor.example.com)
+#     HARBOR_IMAGE             <project>/<repository> inside Harbor (e.g. stl-shelf/stl-shelf)
+#     VITE_TURNSTILE_SITE_KEY  public Turnstile site key; Vite inlines it at build time
+#   Secrets
+#     HARBOR_USERNAME          Harbor robot account name (e.g. robot$stl-shelf+github)
+#     HARBOR_PASSWORD          that robot account's secret
+#
+# The robot account only needs push and pull on the one project.
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Build and push multi-arch image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HARBOR_REGISTRY: ${{ vars.HARBOR_REGISTRY }}
+      HARBOR_IMAGE: ${{ vars.HARBOR_IMAGE }}
+      VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
+    steps:
+      # Fail before the long build if anything is missing. An image built without the
+      # Turnstile site key still starts, but sign-in and sign-up cannot pass the captcha.
+      - name: Check configuration
+        env:
+          HARBOR_USERNAME: ${{ secrets.HARBOR_USERNAME }}
+          HARBOR_PASSWORD: ${{ secrets.HARBOR_PASSWORD }}
+        run: |
+          missing=0
+          for name in HARBOR_REGISTRY HARBOR_IMAGE VITE_TURNSTILE_SITE_KEY HARBOR_USERNAME HARBOR_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not set (see the header of .github/workflows/docker-publish.yml)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Harbor
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.HARBOR_REGISTRY }}
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
+
+      # main -> :main, :latest and :sha-<short>; a vX.Y.Z tag -> :X.Y.Z and :X.Y
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.HARBOR_REGISTRY }}/${{ env.HARBOR_IMAGE }}
+          tags: |
+            type=raw,value=main,enable={{is_default_branch}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VITE_TURNSTILE_SITE_KEY=${{ env.VITE_TURNSTILE_SITE_KEY }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
