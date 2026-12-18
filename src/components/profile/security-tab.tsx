@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { changePasswordAndRevokeOtherSessions } from "./change-password";
 import { DeleteAccountModal } from "./delete-account-modal";
 import { cancelAccountDeletion } from "@/server/functions/account-deletion";
 
@@ -65,29 +66,26 @@ export function SecurityTab() {
     },
     onSubmit: async ({ value }) => {
       try {
-        // Change password
-        await authClient.changePassword({
-          currentPassword: value.currentPassword,
-          newPassword: value.newPassword,
-        });
-
-        // Invalidate all other sessions for security
-        await revokeOtherSessionsFn();
+        // The Better Auth client resolves with { error } instead of throwing, so the
+        // helper checks it and only revokes other sessions after a real change.
+        const errorMessage = await changePasswordAndRevokeOtherSessions(
+          {
+            changePassword: (input) => authClient.changePassword(input),
+            revokeOtherSessions: () => revokeOtherSessionsFn(),
+          },
+          value,
+        );
+        if (errorMessage) {
+          toast.error(errorMessage);
+          return;
+        }
 
         toast.success("Password changed successfully. All other sessions have been signed out.");
 
         // Reset form
         passwordForm.reset();
       } catch (error) {
-        if (error instanceof Error) {
-          if (error.message.includes("incorrect")) {
-            toast.error("Current password is incorrect");
-          } else {
-            toast.error(error.message);
-          }
-        } else {
-          toast.error("Failed to change password");
-        }
+        toast.error(error instanceof Error ? error.message : "Failed to change password");
         throw error;
       }
     },
