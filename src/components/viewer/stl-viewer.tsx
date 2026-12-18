@@ -1,14 +1,32 @@
 import { OrbitControls } from "@react-three/drei";
-import { Canvas, useFrame, useLoader } from "@react-three/fiber";
+import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import { RotateCcw } from "lucide-react";
-import { Component, Suspense, useEffect, useRef, type ReactNode } from "react";
-import { type BufferGeometry, DoubleSide, type Mesh, Vector3 } from "three";
+import {
+  Component,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import {
+  type BufferGeometry,
+  type Camera,
+  DoubleSide,
+  type Mesh,
+  PerspectiveCamera,
+  Vector3,
+} from "three";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { STLLoader } from "three/addons/loaders/STLLoader.js";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
+import { computeCameraDistance, FRAME_DIRECTION } from "./camera-framing";
 import { useTheme } from "../theme-provider";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { getFileExtension } from "@/lib/files/limits";
 import { errorContextActions } from "@/stores/error-context.store";
 
 // Error boundary to catch Three.js/Canvas errors and prevent page crashes
@@ -50,6 +68,8 @@ type STLViewerProps = {
   filename: string;
   className?: string;
   url: string; // Presigned URL from server
+  posterUrl?: string | null; // Thumbnail shown while the mesh downloads/parses
+  onSnapshot?: (blob: Blob) => void;
 };
 
 type ModelMeshProps = {
@@ -57,21 +77,72 @@ type ModelMeshProps = {
   color: string;
 };
 
+type ControlsRef = RefObject<OrbitControlsImpl | null>;
+
+// MeshGeometry scales every model to fit a 2-unit cube (see below).
+const NORMALIZED_CUBE_SIZE = 2;
+
+// Factor that maps the raw geometry to the normalized 2-unit cube.
+function computeNormalizationScale(geometry: BufferGeometry): number {
+  const size = new Vector3();
+  geometry.boundingBox?.getSize(size);
+  const maxDimension = Math.max(size.x, size.y, size.z);
+  return maxDimension > 0 ? NORMALIZED_CUBE_SIZE / maxDimension : 1;
+}
+
+// Position the camera along the diagonal 3/4 view at a distance that fits the
+// normalized model, and store that pose so OrbitControls.reset() returns to it.
+function frameCameraToGeometry({
+  geometry,
+  camera,
+  canvas,
+  controls,
+}: {
+  geometry: BufferGeometry;
+  camera: Camera;
+  canvas: HTMLCanvasElement;
+  controls: OrbitControlsImpl | null;
+}) {
+  if (!(camera instanceof PerspectiveCamera) || !geometry.boundingSphere) {
+    return;
+  }
+
+  const radiusScaled = geometry.boundingSphere.radius * computeNormalizationScale(geometry);
+  const aspect = canvas.clientHeight > 0 ? canvas.clientWidth / canvas.clientHeight : 1;
+  const distance = computeCameraDistance(radiusScaled, camera.fov, aspect);
+  if (!(distance > 0)) {
+    return;
+  }
+
+  const direction = new Vector3(...FRAME_DIRECTION).normalize();
+  camera.position.copy(direction.multiplyScalar(distance));
+  camera.lookAt(0, 0, 0);
+  camera.updateProjectionMatrix();
+
+  if (controls) {
+    controls.target.set(0, 0, 0);
+    controls.update();
+    controls.saveState();
+  }
+}
+
 type MeshGeometryProps = ModelMeshProps & {
   geometry: BufferGeometry | undefined;
+  controlsRef: ControlsRef;
+  onReady?: () => void;
 };
 
 type LoaderMeshProps = ModelMeshProps & {
   url: string;
+  controlsRef: ControlsRef;
+  onSnapshot?: (blob: Blob) => void;
+  onReady?: () => void;
 };
 
-const getFileExtension = (filename: string): string | null => {
-  const extension = filename.split(".").pop()?.toLowerCase();
-  return extension || null;
-};
-
-function MeshGeometry({ geometry, autoRotate, color }: MeshGeometryProps) {
+function MeshGeometry({ geometry, autoRotate, color, controlsRef, onReady }: MeshGeometryProps) {
   const meshRef = useRef<Mesh>(null);
+  const camera = useThree((state) => state.camera);
+  const gl = useThree((state) => state.gl);
 
   // Auto-rotate the model (only if enabled)
   useFrame(() => {
@@ -80,29 +151,39 @@ function MeshGeometry({ geometry, autoRotate, color }: MeshGeometryProps) {
     }
   });
 
-  // Prepare geometry - always call useEffect
+  // Prepare geometry, then frame the camera to fit it BEFORE reporting ready.
+  // This runs as a passive effect on mount, i.e. before SnapshotOnce's first
+  // useFrame (rAF) fires, so the warmup frames and the captured snapshot both
+  // render with the framed camera. Reset restores this framing via saveState().
   useEffect(() => {
-    if (geometry) {
-      geometry.center();
-      geometry.computeBoundingBox();
-      geometry.computeVertexNormals();
+    if (!geometry) {
+      return;
     }
-  }, [geometry]);
+    geometry.center();
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    geometry.computeVertexNormals();
+
+    frameCameraToGeometry({
+      geometry,
+      camera,
+      canvas: gl.domElement,
+      controls: controlsRef.current,
+    });
+
+    onReady?.();
+  }, [geometry, camera, gl, controlsRef, onReady]);
 
   if (!geometry) {
     return null;
   }
 
   // Center and scale the geometry
-  const boundingBox = geometry.boundingBox;
-  if (!boundingBox) {
+  if (!geometry.boundingBox) {
     geometry.computeBoundingBox();
   }
 
-  const size = new Vector3();
-  geometry.boundingBox?.getSize(size);
-  const maxDimension = Math.max(size.x, size.y, size.z);
-  const scale = maxDimension > 0 ? 2 / maxDimension : 1; // Scale to fit in a 2-unit cube
+  const scale = computeNormalizationScale(geometry); // Scale to fit in a 2-unit cube
 
   return (
     <mesh ref={meshRef} scale={[scale, scale, scale]}>
@@ -118,28 +199,121 @@ function MeshGeometry({ geometry, autoRotate, color }: MeshGeometryProps) {
   );
 }
 
-function STLModelMesh({ url, autoRotate, color }: LoaderMeshProps) {
-  const geometry = useLoader(STLLoader, url);
-  return <MeshGeometry autoRotate={autoRotate} color={color} geometry={geometry} />;
+const SNAPSHOT_WARMUP_FRAMES = 4;
+
+// Captures the canvas as a PNG once, a few frames after the mesh subtree mounts
+// (mounting only happens after useLoader resolves, so the model is on screen).
+function SnapshotOnce({ onSnapshot }: { onSnapshot: (blob: Blob) => void }) {
+  const gl = useThree((state) => state.gl);
+  const renderedFrames = useRef(0);
+  const fired = useRef(false);
+
+  useFrame(() => {
+    if (fired.current) {
+      return;
+    }
+
+    renderedFrames.current += 1;
+    if (renderedFrames.current < SNAPSHOT_WARMUP_FRAMES) {
+      return;
+    }
+
+    fired.current = true;
+    gl.domElement.toBlob((blob) => {
+      if (blob) {
+        onSnapshot(blob);
+      }
+    }, "image/png");
+  });
+
+  return null;
 }
 
-function OBJModelMesh({ url, autoRotate, color }: LoaderMeshProps) {
+function STLModelMesh({
+  url,
+  autoRotate,
+  color,
+  controlsRef,
+  onSnapshot,
+  onReady,
+}: LoaderMeshProps) {
+  const geometry = useLoader(STLLoader, url);
+  return (
+    <>
+      <MeshGeometry
+        autoRotate={autoRotate}
+        color={color}
+        controlsRef={controlsRef}
+        geometry={geometry}
+        onReady={onReady}
+      />
+      {onSnapshot ? <SnapshotOnce onSnapshot={onSnapshot} /> : null}
+    </>
+  );
+}
+
+function OBJModelMesh({
+  url,
+  autoRotate,
+  color,
+  controlsRef,
+  onSnapshot,
+  onReady,
+}: LoaderMeshProps) {
   const objObject = useLoader(OBJLoader, url);
   const firstMesh = objObject.children.find((child): child is Mesh => "geometry" in child);
   const geometry = firstMesh?.geometry as BufferGeometry | undefined;
 
-  return <MeshGeometry autoRotate={autoRotate} color={color} geometry={geometry} />;
+  return (
+    <>
+      <MeshGeometry
+        autoRotate={autoRotate}
+        color={color}
+        controlsRef={controlsRef}
+        geometry={geometry}
+        onReady={onReady}
+      />
+      {/* Without a mesh the canvas stays empty: a snapshot would lock in a blank thumbnail */}
+      {onSnapshot && geometry ? <SnapshotOnce onSnapshot={onSnapshot} /> : null}
+    </>
+  );
 }
 
-function ModelMesh({ url, filename, autoRotate, color }: LoaderMeshProps & { filename: string }) {
+function ModelMesh({
+  url,
+  filename,
+  autoRotate,
+  color,
+  controlsRef,
+  onSnapshot,
+  onReady,
+}: LoaderMeshProps & { filename: string }) {
   const extension = getFileExtension(filename);
 
   if (extension === "stl") {
-    return <STLModelMesh autoRotate={autoRotate} color={color} url={url} />;
+    return (
+      <STLModelMesh
+        autoRotate={autoRotate}
+        color={color}
+        controlsRef={controlsRef}
+        onReady={onReady}
+        onSnapshot={onSnapshot}
+        url={url}
+      />
+    );
   }
 
   if (extension === "obj") {
-    return <OBJModelMesh autoRotate={autoRotate} color={color} url={url} />;
+    return (
+      <OBJModelMesh
+        autoRotate={autoRotate}
+        color={color}
+        controlsRef={controlsRef}
+        onReady={onReady}
+        onSnapshot={onSnapshot}
+        url={url}
+      />
+    );
   }
 
   return null;
@@ -191,9 +365,20 @@ function ErrorFallback({ error }: { error: Error }) {
   );
 }
 
-export function STLViewer({ modelId, version, filename, className = "", url }: STLViewerProps) {
+export function STLViewer({
+  modelId,
+  version,
+  filename,
+  className = "",
+  url,
+  posterUrl,
+  onSnapshot,
+}: STLViewerProps) {
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const { theme } = useTheme();
+  // Poster stays up until the downloaded mesh is actually in the scene
+  const [modelReady, setModelReady] = useState(false);
+  const handleModelReady = useCallback(() => setModelReady(true), []);
 
   // Track 3D preview action for error context
   useEffect(() => {
@@ -229,6 +414,7 @@ export function STLViewer({ modelId, version, filename, className = "", url }: S
           near: 0.1,
           far: 1000,
         }}
+        gl={{ preserveDrawingBuffer: true }}
         style={{ background: canvasBackground }}
       >
         {/* Lighting */}
@@ -256,9 +442,37 @@ export function STLViewer({ modelId, version, filename, className = "", url }: S
 
         {/* Model */}
         <Suspense fallback={null}>
-          <ModelMesh autoRotate={false} color={modelColor} filename={filename} url={modelUrl} />
+          <ModelMesh
+            autoRotate={false}
+            color={modelColor}
+            controlsRef={controlsRef}
+            filename={filename}
+            onReady={handleModelReady}
+            onSnapshot={onSnapshot}
+            url={modelUrl}
+          />
         </Suspense>
       </Canvas>
+
+      {/* Poster overlay while the mesh downloads/parses (DOM-only: SnapshotOnce
+          reads canvas pixels, so it can never capture the poster) */}
+      {!modelReady && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          data-viewer-poster
+          style={{ background: canvasBackground }}
+        >
+          {posterUrl ? (
+            <img
+              alt={`${filename} preview`}
+              className="h-full w-full object-contain"
+              src={posterUrl}
+            />
+          ) : (
+            <LoadingFallback />
+          )}
+        </div>
+      )}
 
       {/* Overlay controls */}
       <ViewerControls onResetCamera={handleResetCamera} />

@@ -13,6 +13,7 @@ export const ClientEvent = {
   // Navigation
   NAV_CLICK: "nav_click",
   CTA_CLICK: "cta_click",
+  MARKETING_CONTENT_ENGAGED: "marketing_content_engaged",
 
   // Forms
   FORM_START: "form_start",
@@ -30,6 +31,9 @@ export const ClientEvent = {
   // Model & Tags
   MODEL_CARD_CLICK: "model_card_click",
   TAG_CLICK: "tag_click",
+  TAG_MANAGER_OPENED: "tag_manager_opened",
+  TAG_MANAGER_ACTION: "tag_manager_action",
+  ACTIVITY_VIEWED: "activity_viewed",
 
   // Search Friction
   SEARCH_REFINED: "search_refined",
@@ -101,9 +105,22 @@ export function trackNavClick(
 export function trackCtaClick(
   client: OpenPanelClient | null,
   button: string,
-  context?: { location?: string; variant?: string },
+  context?: { location?: string; variant?: string; interval?: string },
 ) {
   client?.track(ClientEvent.CTA_CLICK, cleanProperties({ button, ...context }));
+}
+
+export function trackMarketingContentEngaged(
+  client: OpenPanelClient | null,
+  context: {
+    path: string;
+    contentType: "seo_page" | "legacy_guide" | "guide_directory";
+  },
+) {
+  client?.track(ClientEvent.MARKETING_CONTENT_ENGAGED, {
+    ...context,
+    threshold: "50_percent_30_seconds",
+  });
 }
 
 // ============================================================
@@ -186,6 +203,30 @@ export function trackTagClick(client: OpenPanelClient | null, tag: string, sourc
   client?.track(ClientEvent.TAG_CLICK, cleanProperties({ tag, source }));
 }
 
+export function trackTagManagerOpened(
+  client: OpenPanelClient | null,
+  context: { source: "menu" | "tab" | "deeplink" | "library" },
+) {
+  client?.track(ClientEvent.TAG_MANAGER_OPENED, cleanProperties(context));
+}
+
+export function trackTagManagerAction(
+  client: OpenPanelClient | null,
+  context: {
+    action: "create" | "rename" | "merge" | "delete" | "recolor";
+    modelsRelinked?: number;
+  },
+) {
+  client?.track(ClientEvent.TAG_MANAGER_ACTION, cleanProperties(context));
+}
+
+export function trackActivityViewed(
+  client: OpenPanelClient | null,
+  context: { source: "menu" | "tab" | "deeplink" },
+) {
+  client?.track(ClientEvent.ACTIVITY_VIEWED, cleanProperties(context));
+}
+
 // ============================================================
 // Search Friction Events
 // ============================================================
@@ -266,8 +307,13 @@ export function trackFilterApplied(
   client?.track(ClientEvent.FILTER_APPLIED, { filterType, value });
 }
 
-export function trackSortChanged(client: OpenPanelClient | null, sortBy: string, order: string) {
-  client?.track(ClientEvent.SORT_CHANGED, { sortBy, order });
+export function trackSortChanged(
+  client: OpenPanelClient | null,
+  sortBy: string,
+  order: string,
+  context?: { surface?: string },
+) {
+  client?.track(ClientEvent.SORT_CHANGED, cleanProperties({ sortBy, order, ...context }));
 }
 
 // ============================================================

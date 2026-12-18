@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { modelFiles, models, modelVersions } from "@/lib/db/schema/models";
+import { modelFileEvents, modelFiles, models, modelVersions } from "@/lib/db/schema/models";
 import {
   type CompletenessCategory,
   canAddToCategory,
@@ -9,6 +9,13 @@ import {
   getCategoryFromExtension,
 } from "@/lib/files/completeness";
 import { slugify } from "@/lib/slug";
+import {
+  GENERATED_THUMBNAIL_FILENAME,
+  deriveAddedFileThumbnailKey,
+  isAutoThumbnail,
+  recomputeThumbnailKey,
+  removedFileWasThumbnailSource,
+} from "@/server/services/models/thumbnail.service";
 import { storageService } from "@/server/services/storage";
 
 const FALLBACK_FILENAME = "file";
@@ -48,6 +55,8 @@ export type AddFileToVersionResult = {
 export type RemoveFileFromVersionInput = {
   fileId: string;
   organizationId: string;
+  userId: string;
+  ipAddress?: string | null;
 };
 
 export class ModelFileService {
@@ -115,6 +124,9 @@ export class ModelFileService {
           storageUrl: storageService.getFileUrl(storageKey),
           fileMetadata: {
             processed: false,
+            uploadedAt: timestamp.toISOString(),
+            uploadedBy: input.userId,
+            uploadedIp: input.ipAddress ?? undefined,
           },
           createdAt: timestamp,
           updatedAt: timestamp,
@@ -123,6 +135,19 @@ export class ModelFileService {
 
       if (!file) {
         throw new Error("Failed to create file record");
+      }
+
+      if (version.thumbnailPath == null) {
+        await this.applyThumbnailFromAddedFile({
+          versionId: input.versionId,
+          organizationId: input.organizationId,
+          modelId: version.model.id,
+          version: version.version,
+          file: input.file,
+          extension: ext,
+          storageKey,
+          timestamp,
+        });
       }
 
       await db
@@ -153,6 +178,44 @@ export class ModelFileService {
     }
   }
 
+  /**
+   * Backfill the version thumbnail from a newly added file.
+   * Guarded by `thumbnail_path IS NULL` so the first writer wins on concurrent adds.
+   * Silent fallback: thumbnail work must never fail the upload.
+   */
+  private async applyThumbnailFromAddedFile(options: {
+    versionId: string;
+    organizationId: string;
+    modelId: string;
+    version: string;
+    file: File;
+    extension: string;
+    storageKey: string;
+    timestamp: Date;
+  }): Promise<void> {
+    try {
+      const thumbnailKey = await deriveAddedFileThumbnailKey({
+        file: options.file,
+        extension: options.extension,
+        storageKey: options.storageKey,
+        organizationId: options.organizationId,
+        modelId: options.modelId,
+        version: options.version,
+      });
+
+      if (!thumbnailKey) {
+        return;
+      }
+
+      await db
+        .update(modelVersions)
+        .set({ thumbnailPath: thumbnailKey, updatedAt: options.timestamp })
+        .where(and(eq(modelVersions.id, options.versionId), isNull(modelVersions.thumbnailPath)));
+    } catch {
+      // Silently skip - the file upload already succeeded
+    }
+  }
+
   async removeFileFromVersion(
     input: RemoveFileFromVersionInput,
   ): Promise<{ success: true; fileId: string }> {
@@ -162,7 +225,7 @@ export class ModelFileService {
         version: {
           with: {
             model: {
-              columns: { id: true, organizationId: true },
+              columns: { id: true, organizationId: true, name: true },
             },
           },
         },
@@ -186,9 +249,49 @@ export class ModelFileService {
       console.error("Failed to delete file from storage:", err);
     });
 
-    await db.delete(modelFiles).where(eq(modelFiles.id, input.fileId));
+    // Tombstone in the same transaction as the delete: a removed file must
+    // always leave a queryable trace of what was deleted, by whom, and when.
+    // Destructive events only — see the scope guardrail on modelFileEvents.
+    await db.transaction(async (tx) => {
+      await tx.insert(modelFileEvents).values({
+        event: "removed",
+        fileId: file.id,
+        versionId: file.versionId,
+        modelId: file.version.model.id,
+        organizationId: input.organizationId,
+        filename: file.filename,
+        originalName: file.originalName,
+        extension: file.extension,
+        size: file.size,
+        storageKey: file.storageKey,
+        modelName: file.version.model.name,
+        versionLabel: file.version.version,
+        actorId: input.userId,
+        ipAddress: input.ipAddress ?? null,
+      });
+      await tx.delete(modelFiles).where(eq(modelFiles.id, input.fileId));
+    });
 
     const timestamp = new Date();
+
+    const thumbnailPath = file.version.thumbnailPath;
+    if (
+      thumbnailPath &&
+      isAutoThumbnail(thumbnailPath) &&
+      removedFileWasThumbnailSource(
+        { extension: file.extension, storageKey: file.storageKey },
+        thumbnailPath,
+      )
+    ) {
+      await this.recomputeThumbnailAfterRemoval({
+        versionId: file.version.id,
+        organizationId: input.organizationId,
+        modelId: file.version.model.id,
+        version: file.version.version,
+        timestamp,
+      });
+    }
+
     await db
       .update(modelVersions)
       .set({ updatedAt: timestamp })
@@ -200,6 +303,197 @@ export class ModelFileService {
       .where(eq(models.id, file.version.model.id));
 
     return { success: true, fileId: input.fileId };
+  }
+
+  /**
+   * Recompute an auto-derived thumbnail after its source file was removed.
+   * A null result intentionally clears the stale thumbnail; the orphan artifact
+   * stays in storage (non-destructive). Silent fallback: an unexpected failure
+   * must never fail the removal.
+   */
+  private async recomputeThumbnailAfterRemoval(options: {
+    versionId: string;
+    organizationId: string;
+    modelId: string;
+    version: string;
+    timestamp: Date;
+  }): Promise<void> {
+    try {
+      const remainingFiles = await db.query.modelFiles.findMany({
+        where: eq(modelFiles.versionId, options.versionId),
+        columns: { extension: true, storageKey: true },
+      });
+
+      const thumbnailKey = await recomputeThumbnailKey({
+        files: remainingFiles,
+        organizationId: options.organizationId,
+        modelId: options.modelId,
+        version: options.version,
+      });
+
+      await db
+        .update(modelVersions)
+        .set({ thumbnailPath: thumbnailKey, updatedAt: options.timestamp })
+        .where(eq(modelVersions.id, options.versionId));
+    } catch {
+      // Silently skip - the file removal already succeeded
+    }
+  }
+
+  /**
+   * Set a viewer-generated snapshot as the version thumbnail.
+   * Only fills a missing thumbnail (never overwrites): skipped=true when one already exists,
+   * and the update is still guarded by `thumbnail_path IS NULL` against concurrent writers.
+   */
+  async setGeneratedThumbnail(input: {
+    versionId: string;
+    organizationId: string;
+    image: File;
+  }): Promise<{ success: true; skipped: boolean }> {
+    const version = await db.query.modelVersions.findFirst({
+      where: eq(modelVersions.id, input.versionId),
+      with: {
+        model: {
+          columns: { id: true, organizationId: true },
+        },
+      },
+    });
+
+    if (!version || version.model.organizationId !== input.organizationId) {
+      throw new Error("Version not found or access denied");
+    }
+
+    if (version.thumbnailPath != null) {
+      return { success: true, skipped: true };
+    }
+
+    const storageKey = storageService.generateStorageKey({
+      organizationId: input.organizationId,
+      modelId: version.model.id,
+      version: version.version,
+      filename: GENERATED_THUMBNAIL_FILENAME,
+      kind: "artifact",
+    });
+
+    await storageService.uploadFile({
+      key: storageKey,
+      file: input.image,
+      contentType: "image/png",
+    });
+
+    // Passive snapshot from merely viewing the model: don't bump updatedAt on the
+    // version or the model, or browsing the library would reorder it (sorted by updated_at).
+    //
+    // This is the deliberate EXCEPTION to the "explicit thumbnail mutation bumps
+    // updatedAt (so the `v` cache-bust key changes)" rule: this transition is
+    // strictly null -> set, so there is no previously-cached thumbnail image to
+    // bust — the thumbnail URL simply appears for the first time. Every path that
+    // CHANGES an existing thumbnail (replaceVersionThumbnail, removeVersionThumbnail,
+    // add/remove-file recompute) does bump updatedAt.
+    await db
+      .update(modelVersions)
+      .set({ thumbnailPath: storageKey })
+      .where(and(eq(modelVersions.id, input.versionId), isNull(modelVersions.thumbnailPath)));
+
+    return { success: true, skipped: false };
+  }
+
+  /**
+   * Replace a version's thumbnail with an explicitly uploaded preview image.
+   * Overwrites the `artifacts/preview.<ext>` slot unconditionally (this is a
+   * deliberate user action, unlike passive snapshots) and bumps updatedAt on
+   * both the version and the model so the library reflects the change.
+   */
+  async replaceVersionThumbnail(input: {
+    versionId: string;
+    organizationId: string;
+    image: File;
+    extension: string;
+  }): Promise<{ success: true; thumbnailPath: string }> {
+    const version = await db.query.modelVersions.findFirst({
+      where: eq(modelVersions.id, input.versionId),
+      with: {
+        model: {
+          columns: { id: true, organizationId: true },
+        },
+      },
+    });
+
+    if (!version || version.model.organizationId !== input.organizationId) {
+      throw new Error("Version not found or access denied");
+    }
+
+    const storageKey = storageService.generateStorageKey({
+      organizationId: input.organizationId,
+      modelId: version.model.id,
+      version: version.version,
+      filename: `preview.${input.extension}`,
+      kind: "artifact",
+    });
+
+    await storageService.uploadFile({
+      key: storageKey,
+      file: input.image,
+      contentType: input.image.type,
+    });
+
+    const timestamp = new Date();
+
+    await db
+      .update(modelVersions)
+      .set({ thumbnailPath: storageKey, updatedAt: timestamp })
+      .where(eq(modelVersions.id, input.versionId));
+
+    await db.update(models).set({ updatedAt: timestamp }).where(eq(models.id, version.model.id));
+
+    return { success: true, thumbnailPath: storageKey };
+  }
+
+  /**
+   * Clear a version's explicit thumbnail and fall back to an auto-derived one.
+   * Recomputes from the version's remaining files (image → 3MF preview → null);
+   * a null result leaves the version with no thumbnail so the viewer can
+   * regenerate a snapshot on the next visit. Explicit action → bump updatedAt.
+   */
+  async removeVersionThumbnail(input: {
+    versionId: string;
+    organizationId: string;
+  }): Promise<{ success: true; thumbnailPath: string | null }> {
+    const version = await db.query.modelVersions.findFirst({
+      where: eq(modelVersions.id, input.versionId),
+      with: {
+        model: {
+          columns: { id: true, organizationId: true },
+        },
+      },
+    });
+
+    if (!version || version.model.organizationId !== input.organizationId) {
+      throw new Error("Version not found or access denied");
+    }
+
+    const files = await db.query.modelFiles.findMany({
+      where: eq(modelFiles.versionId, input.versionId),
+      columns: { extension: true, storageKey: true },
+    });
+
+    const thumbnailKey = await recomputeThumbnailKey({
+      files,
+      organizationId: input.organizationId,
+      modelId: version.model.id,
+      version: version.version,
+    });
+
+    const timestamp = new Date();
+
+    await db
+      .update(modelVersions)
+      .set({ thumbnailPath: thumbnailKey, updatedAt: timestamp })
+      .where(eq(modelVersions.id, input.versionId));
+
+    await db.update(models).set({ updatedAt: timestamp }).where(eq(models.id, version.model.id));
+
+    return { success: true, thumbnailPath: thumbnailKey };
   }
 
   async getVersionFiles(versionId: string) {

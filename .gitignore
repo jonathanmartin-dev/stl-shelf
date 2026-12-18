@@ -27,3 +27,6 @@ yaak-collection/
 
 # Makefile
 Makefile
+
+# Agent worktrees (nested checkouts, not part of this tree)
+.claude/worktrees/

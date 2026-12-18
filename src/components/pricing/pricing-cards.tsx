@@ -1,11 +1,13 @@
+import { useRouter } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { BILLING_INTERVALS, type BillingInterval } from "@/lib/billing/config";
 import { cn } from "@/lib/utils";
 import type { PublicPricingResponse } from "@/server/functions/pricing";
 import { PricingCard } from "./pricing-card";
 import { PricingIntervalToggle } from "./pricing-interval-toggle";
+import { PricingUnavailable } from "./pricing-unavailable";
 import {
-  buildPricingTiers,
+  buildPricingDisplay,
   defaultVisibleSlugs,
   type PricingTier,
   type TierSlug,
@@ -18,6 +20,8 @@ type PricingCardsProps = {
   onIntervalChange?: (interval: BillingInterval) => void;
   renderCta?: (tier: PricingTier) => React.ReactNode;
   className?: string;
+  /** Drives the default CTA destination; ignored when `renderCta` is provided. */
+  isAuthenticated?: boolean;
 };
 
 export function PricingCards({
@@ -27,12 +31,14 @@ export function PricingCards({
   onIntervalChange,
   renderCta,
   className,
+  isAuthenticated = false,
 }: PricingCardsProps) {
+  const router = useRouter();
   const [internalInterval, setInternalInterval] = useState<BillingInterval>(BILLING_INTERVALS[0]);
   const resolvedInterval = billingInterval ?? internalInterval;
   const handleIntervalChange = onIntervalChange ?? setInternalInterval;
-  const tiers = useMemo(
-    () => buildPricingTiers(pricing, visibleSlugs, resolvedInterval),
+  const { tiers, paidUnavailable } = useMemo(
+    () => buildPricingDisplay(pricing, visibleSlugs, resolvedInterval),
     [pricing, resolvedInterval, visibleSlugs],
   );
 
@@ -47,8 +53,20 @@ export function PricingCards({
         )}
       >
         {tiers.map((tier) => (
-          <PricingCard key={tier.slug} tier={tier} renderCta={renderCta} />
+          <PricingCard
+            interval={resolvedInterval}
+            isAuthenticated={isAuthenticated}
+            key={tier.slug}
+            renderCta={renderCta}
+            tier={tier}
+          />
         ))}
+        {paidUnavailable && (
+          <PricingUnavailable
+            className="md:col-span-1 lg:col-span-2"
+            onRetry={() => router.invalidate()}
+          />
+        )}
       </div>
     </div>
   );
