@@ -51,6 +51,18 @@ docs: update API documentation
 chore: update dependencies
 ```
 
+### Versioning and Changelog
+
+This repo uses Changesets for semver bumps and changelog updates.
+
+For user-visible changes, add a changeset in your PR:
+
+```bash
+bun changeset
+```
+
+Choose `patch`, `minor`, or `major` based on change impact. After merge to `main`, CI opens or updates a "Version Packages" PR that updates `package.json` and `CHANGELOG.md`.
+
 ### Before Submitting
 
 1. Run the full check:
